@@ -240,13 +240,13 @@ fi
 #
 # post-install copies these into ~/Library/LaunchAgents, which is outside the
 # repository and outside ~/.mimac — so nothing else in this script would reach
-# them. The cache-clearing job invokes a ~/bin symlink that section 9 is about
-# to trash, and launchd keeps a job registered until it is booted out
-# regardless of whether the file or its target still exists. Left behind, it
-# would fire on every login against a dead path. The brew update job calls brew
+# them. The cache-clearing and notify jobs invoke ~/bin symlinks that section 9
+# is about to trash, and launchd keeps a job registered until it is booted out
+# regardless of whether the file or its target still exists. Left behind, they
+# would fire on schedule against a dead path. The brew update job calls brew
 # itself, and goes with the rest of MiMac.
 
-LAUNCH_AGENTS=(com.user.clear_app_caches com.user.brew_update)
+LAUNCH_AGENTS=(com.user.clear_app_caches com.user.brew_update com.user.status_notify)
 launch_agents_to_remove=()
 for label in "${LAUNCH_AGENTS[@]}"; do
   agent="$HOME/Library/LaunchAgents/$label.plist"

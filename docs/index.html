@@ -459,7 +459,11 @@ Reference</a>
 (<code>~/bin</code>)</a></li>
 </ul></li>
 <li><a href="#the-daily-dashboard-status" id="toc-the-daily-dashboard-status">The Daily Dashboard
-(<code>status</code>)</a></li>
+(<code>status</code>)</a>
+<ul>
+<li><a href="#the-daily-check" id="toc-the-daily-check">The daily
+check</a></li>
+</ul></li>
 <li><a href="#state-files" id="toc-state-files">State Files</a></li>
 <li><a href="#troubleshooting" id="toc-troubleshooting">Troubleshooting</a></li>
 </ul>
@@ -555,7 +559,8 @@ that the rest ran. <code>ARGS=--formulae</code> or
 <td><code>status</code></td>
 <td>Daily</td>
 <td>The dashboard: unrecorded work, upkeep, Time Machine, then the
-installation. <code>make status</code> prints it as text</td>
+installation. <code>make status</code> prints it as text, and a daily
+dialog says when it holds a problem</td>
 </tr>
 </tbody>
 </table>
@@ -1142,15 +1147,24 @@ directories (Chrome’s cache is left alone)</td>
 never upgrades, so the dashboard’s Homebrew lines are never more than a
 day old. Upgrades stay with <code>make update</code></td>
 </tr>
+<tr>
+<td><code>com.user.status_notify</code></td>
+<td>Daily at 10:00 (on wake, if the Mac was asleep)</td>
+<td>Runs <code>~/bin/mimac-status --notify</code>, which opens a dialog
+when the dashboard holds a problem (see <a href="#the-daily-check">The
+daily check</a>). Each run adds a line to
+<code>~/.mimac/notify.log</code></td>
+</tr>
 </tbody>
 </table>
 <p><code>make uninstall</code> unloads and deletes these agents, and
 <code>nuke-mimac</code> unloads and trashes them. Both have to: the
-cache-clearing agent invokes a <code>~/bin</code> symlink that each of
-them removes, so leaving the job registered would schedule a daily run
-against a path that no longer exists. The brew update agent calls brew
-itself, and goes with the rest of MiMac. <code>nuke-mimac</code> handles
-them before it touches <code>~/bin</code>, and also runs
+cache-clearing and notify agents invoke <code>~/bin</code> symlinks that
+each of them removes, so leaving the jobs registered would schedule
+daily runs against paths that no longer exist. The brew update agent
+calls brew itself, and goes with the rest of MiMac.
+<code>nuke-mimac</code> handles them before it touches
+<code>~/bin</code>, and also runs
 <code>~/.mimac/services-rollback.sh</code> if <code>trim-services</code>
 has written one.</p>
 <p>Because <code>clear-app-caches</code> runs unattended here, it
@@ -1475,6 +1489,38 @@ scripts), and any files setup displaced into
 <code>~/.mimac/backups</code>. A check that is fine shows one line; a
 problem shows its detail.</p>
 <p>For a deeper check, with repairs, use <code>make doctor</code>.</p>
+<h2 id="the-daily-check">The daily check</h2>
+<p>The dashboard only helps when someone opens it.
+<code>mimac-status --notify</code>, which the
+<code>com.user.status_notify</code> agent runs every day at 10:00, opens
+a dialog when a panel holds a problem: how many errors and warnings, the
+first six problems with errors first, and two buttons. <strong>Open
+status</strong> opens the dashboard in a new Terminal window;
+<strong>Later</strong> closes the dialog.</p>
+<ul>
+<li><strong>A problem</strong> is any ✗ line, or any ⚠ line except the
+outdated Homebrew formulae and casks. Something is outdated nearly every
+day, and a daily dialog for it would teach you to ignore the rest; those
+lines stay in the dashboard and in <code>make maintain</code>’s work. A
+stale Homebrew check (the brew update agent stopped) still counts.</li>
+<li><strong>Once a week for the same problems.</strong> A new problem is
+asked about the day it appears. The same set waits seven days after you
+answer. Numbers are left out of the comparison, so a backup that is a
+day older is the same problem. When the dashboard is clear, the record
+is forgotten, so a problem that comes back is asked about at once. The
+record is <code>~/.mimac/notify-state</code>: delete it to be asked
+again on the next run.</li>
+<li><strong>Unanswered.</strong> The dialog closes itself after four
+hours, records nothing, and the next day’s run asks again.</li>
+<li><strong>Why a dialog, not a notification.</strong> Notifications
+that <code>osascript</code> posts come from Script Editor, and on this
+Mac Notification Center accepts them and shows nothing, as it does for
+every non-system app. A dialog passes no notification setting, and its
+button can open the dashboard, which such a notification cannot.</li>
+</ul>
+<p>Run <code>mimac-status --notify</code> by hand to try it. It prints
+one line saying what it did and what you answered, the same line the
+agent appends to <code>~/.mimac/notify.log</code>.</p>
 <hr />
 <h1 id="state-files">State Files</h1>
 <p>MiMac writes runtime state to <code>~/.mimac/</code> and
