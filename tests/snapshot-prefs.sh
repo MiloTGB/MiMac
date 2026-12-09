@@ -144,7 +144,7 @@ if [[ "$(pushed_key Loopback.plist registrationInfo/Code)" == TEST-LICENSE-CODE-
 else
   fail "the license registrations were not pushed"
 fi
-if "$REAL_GIT" -C "$ORIGIN" show HEAD:iTerm2.plist | head -1 | grep -q '^<?xml'; then
+if [[ "$("$REAL_GIT" -C "$ORIGIN" show HEAD:iTerm2.plist)" == '<?xml'* ]]; then
   pass "the plists are committed as XML, so a commit diffs as text"
 else
   fail "iTerm2.plist was committed in another form"

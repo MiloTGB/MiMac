@@ -31,7 +31,7 @@ repair what it set up.
 |---|---|---|
 | `make maintain` | Weekly | The whole routine below, in order, then `doctor` |
 | `make doctor` | When something feels off | Find what is broken or drifting. `ARGS=--fix` repairs the safe items |
-| `make update` | Any time | Upgrade every package via topgrade, then say which steps failed and that the rest ran |
+| `make update` | Any time | Upgrade every package via topgrade, then say which steps failed and that the rest ran. `ARGS=--formulae` or `ARGS=--casks` upgrades one kind of Homebrew package |
 | `make updates` | Any time | macOS updates for this version only — never a major upgrade |
 | `make sync` | After installing or removing apps | Record new Homebrew packages in the Brewfile |
 | `status` | Daily | The dashboard: unrecorded work, upkeep, Time Machine, then the installation. `make status` prints it as text |
@@ -116,6 +116,14 @@ reading topgrade's Summary and saying what the status means:
 The run is recorded through `script(1)` at a terminal (so topgrade's colours and its sudo
 prompt are unchanged) and through `tee` otherwise. The recording is deleted afterwards, and on
 Ctrl-C.
+
+**One kind of Homebrew package.** `make update ARGS=--formulae` runs `brew update` and
+`brew upgrade --formula`; `make update ARGS=--casks` runs `brew upgrade --cask --greedy`. They
+are the commands of topgrade's two Homebrew steps, run by brew alone, without topgrade's sudo
+prompt or its other steps. A cask upgrade replaces an app in `/Applications`, which may be
+open, and a formula upgrade does not, so the dashboard offers each beside its own line: the
+formulae any time, the casks when it suits. The `update` shell function takes the same two
+(`update --formulae`, `update --casks`); with anything else it runs topgrade, as before.
 
 ## macOS Updates (`make updates`)
 
@@ -406,10 +414,12 @@ keeps the previous definition, so an edited schedule would not take effect until
 | Label | Runs | What it does |
 |---|---|---|
 | `com.user.clear_app_caches` | Daily at 03:00, and at login | Runs `~/bin/clear-app-caches`, clearing the Discord cache directories (Chrome's cache is left alone) |
+| `com.user.brew_update` | Daily at 06:00, and at login | Runs `brew update --quiet`: it fetches what is new and never upgrades, so the dashboard's Homebrew lines are never more than a day old. Upgrades stay with `make update` |
 
 `make uninstall` unloads and deletes these agents, and `nuke-mimac` unloads and trashes
-them. Both have to: the agent invokes a `~/bin` symlink that each of them removes, so
-leaving the job registered would schedule a daily run against a path that no longer exists.
+them. Both have to: the cache-clearing agent invokes a `~/bin` symlink that each of them
+removes, so leaving the job registered would schedule a daily run against a path that no
+longer exists. The brew update agent calls brew itself, and goes with the rest of MiMac.
 `nuke-mimac` handles them before it touches `~/bin`, and also runs
 `~/.mimac/services-rollback.sh` if `trim-services` has written one.
 
@@ -462,7 +472,7 @@ from `~/MiMac/`. Any other target is forwarded to `~/MiMac` too, with its `ARGS`
 |---|---|
 | `make maintain` | Weekly upkeep: pull, relink, update, macOS updates, rebuild TUIs, snapshot prefs, doctor |
 | `make doctor` | Health check (`ARGS=--fix` to repair the safe items) |
-| `make update` | Upgrade all packages (topgrade) |
+| `make update` | Upgrade all packages (topgrade); `ARGS=--formulae` or `ARGS=--casks` for one kind of Homebrew package |
 | `make updates` | macOS updates for this version only (`ARGS=-n` to preview) |
 | `make status` | The dashboard's panels as text (`mimac-status --plain`) |
 | `make sync` | Sync installed Homebrew packages into the Brewfile (`ARGS=-c` commit, `ARGS=-n` dry run) |
@@ -538,7 +548,14 @@ selected panel's first one, after asking. Ported from mrk's `mrk-status`.
 - `~/MiMac` behind origin, as of the last fetch (`make pull`). Nothing here waits for the
   network: `check-updates` fetches in the background once a day.
 - The Go tools older than their source (`make build-tools`), by the rule `make doctor` uses
-- Homebrew packages outdated (`make update`), from the last `brew update`
+- Homebrew formulae and casks outdated, each on its own line with its own fix
+  (`make update ARGS=--formulae`, `make update ARGS=--casks`), from the last `brew update`,
+  whose age the first line gives. The `com.user.brew_update` agent runs one every morning; a
+  check two days old warns on a line of its own (`make update`), so an agent that stopped
+  shows. The casks include those that update themselves, since `make update` upgrades them
+  too. A cask whose app on disk already has the latest version is not counted, and a line
+  under the casks names it: the app updated itself, and Homebrew's record is all that is
+  behind (`make update` reinstalls it).
 - macOS updates for the installed version (`make updates`), from macOS's own record of its
   last check. Only macOS itself can be a major upgrade: Safari and the Command Line Tools
   carry version numbers ahead of the OS and are counted as ordinary updates. A major upgrade

@@ -139,7 +139,29 @@ fixbrewperms() {
   brew doctor
 }
 
-command -v topgrade >/dev/null 2>&1 && alias update='topgrade'
+# update runs topgrade, as it always has. `update --formulae` and
+# `update --casks` upgrade one kind of Homebrew package with brew alone, as
+# `make update ARGS=...` does (run_update in MiMac's lib.sh); topgrade would
+# refuse them.
+#
+# Until 2026-12-09 update was an alias. A shell that read that version and
+# then sources this one would expand the alias in `update() {`, defining
+# topgrade() instead, so the alias goes first, on a line of its own.
+unalias update 2>/dev/null
+if command -v topgrade >/dev/null 2>&1; then
+  update() {
+    local lib="${MIMAC_ROOT:-$HOME/MiMac}/scripts/lib.sh"
+    if [[ "${1:-}" == "--formulae" || "${1:-}" == "--casks" ]]; then
+      if [[ ! -r "$lib" ]]; then
+        echo "update $1 needs MiMac's scripts/lib.sh, which is not at $lib" >&2
+        return 2
+      fi
+      bash -c '. "$1" && shift && run_update "$@"' bash "$lib" "$@"
+      return
+    fi
+    topgrade "$@"
+  }
+fi
 
 # ==============================================================================
 #  Utility Functions

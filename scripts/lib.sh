@@ -283,6 +283,47 @@ kill -s $sig \$\$" "$sig"
   return "$rc"
 }
 
+# run_update [--formulae | --casks] — make update. With no argument it upgrades
+# everything: run_topgrade, or brew update and brew upgrade where topgrade is
+# not installed. --formulae runs brew update and upgrades the formulae alone.
+# --casks upgrades the casks alone, with --greedy for the casks that update
+# themselves, as topgrade's greedy_cask does. These are the commands of
+# topgrade's brew_formula and brew_cask steps, run by brew alone: topgrade
+# --only still asks for sudo first and still runs every post_command. Returns
+# brew's status, or 2 for any other argument, on a ✗ line.
+#
+# mimac-status gives each kind its own line in Upkeep, so the formulae can be
+# upgraded while the apps that a cask upgrade replaces are open. Ported from
+# mrk's run_update.
+run_update() {
+  local rc=0
+  if (( $# == 0 )); then
+    if command -v topgrade >/dev/null 2>&1; then
+      run_topgrade "$@" || rc=$?
+    else
+      { brew update && brew upgrade; } || rc=$?
+    fi
+    return "$rc"
+  fi
+  if (( $# > 1 )); then
+    err "make update takes one ARGS, --formulae or --casks, or none: $*"
+    return 2
+  fi
+  case "$1" in
+    --formulae)
+      { brew update && brew upgrade --formula; } || rc=$?
+      ;;
+    --casks)
+      brew upgrade --cask --greedy || rc=$?
+      ;;
+    *)
+      err "unknown argument: $1. make update takes ARGS=--formulae or ARGS=--casks, or none."
+      return 2
+      ;;
+  esac
+  return "$rc"
+}
+
 ###############################################################################
 # App preferences                                                             #
 ###############################################################################

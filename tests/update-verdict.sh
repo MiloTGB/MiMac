@@ -14,7 +14,9 @@
 # terminal and through script (taken from mrk's recordings). Three more hold a
 # byte that is not UTF-8 and run in a UTF-8 locale, where macOS's sed stops on
 # one. A run interrupted with no terminal must leave no recording behind.
-# Ported from mrk's tests/update-verdict.sh. `make test` runs it.
+# The last cases hold ARGS=--formulae and ARGS=--casks to brew alone, against
+# a stub brew, and the update shell function's --formulae and --casks with
+# them. Ported from mrk's tests/update-verdict.sh. `make test` runs it.
 
 set -uo pipefail
 
@@ -266,7 +268,7 @@ for sig in INT TERM HUP; do
     pass "SIG$sig with no terminal: the run ends, and its recording is removed"
   else
     fail "SIG$sig with no terminal: left in TMPDIR: $(find "$TMP" -mindepth 1 | tr '\n' ' ')"; show
-    rm -f "$TMP"/*
+    rm -f "${TMP:?}"/*
   fi
 done
 
@@ -292,7 +294,7 @@ for b in "${BASHES[@]}"; do
     pass "the caller's trap ($("$b" -c 'echo "${BASH_VERSION%%(*}"')): it runs on a signal during the run, and the traps are as they were after one"
   else
     fail "the caller's trap under $b: after a run the traps had changed, or TERM's was: '$after'"; show
-    rm -f "$TMP"/*
+    rm -f "${TMP:?}"/*
   fi
 done
 
@@ -309,6 +311,122 @@ if [[ ! -s "$W/verdict-out" ]] && [[ "$(wc -l < "$W/out" | tr -d ' ')" == 3 ]] \
   pass "with common.sh sourced too: the same three lines, all on stderr, none on stdout"
 else
   fail "with common.sh sourced too: stdout holds: $(tr '\n' '|' < "$W/verdict-out")"; show
+fi
+
+# ── 10. One kind of Homebrew package ────────────────────────────────────────
+
+# ARGS=--formulae and ARGS=--casks run brew alone, never topgrade: mimac-status
+# offers each beside its own Upkeep line. A stub brew records each call, one a
+# line, and exits BREW_RC, or BREW_UPDATE_RC for brew update. The stub topgrade
+# is still on PATH, and its transcript must not show. Any other ARGS is refused
+# with exit 2, and brew is never called.
+mkdir -p "$W/kinds"
+cat > "$W/kinds/brew" <<EOF
+#!/bin/sh
+echo "\$*" >> "$W/kind-calls"
+[ "\$1" = update ] && exit "\${BREW_UPDATE_RC:-0}"
+exit "\${BREW_RC:-0}"
+EOF
+chmod +x "$W/kinds/brew"
+KIND_ENV=(env -i HOME="$W/home" PATH="$W/kinds:$S:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$TMP" TERM=dumb
+  TRANSCRIPT="$T/all-ok" RC=0)
+# kind ARGS [VAR=VALUE...] — make update ARGS=ARGS. Output in $W/out.
+kind() {
+  local args=$1; shift
+  rm -f "$W/kind-calls"
+  "${KIND_ENV[@]}" "$@" make --no-print-directory -C "$REPO_ROOT" update ARGS="$args" < /dev/null > "$W/out" 2>&1
+  RC_SEEN=$?
+}
+kind_calls() { [[ -f "$W/kind-calls" ]] && paste -sd ';' "$W/kind-calls"; }
+
+kind --formulae
+if (( RC_SEEN == 0 )) && [[ "$(kind_calls)" == "update;upgrade --formula" ]] && ! has "Summary"; then
+  pass "ARGS=--formulae: brew update, then brew upgrade --formula, and no topgrade"
+else
+  fail "ARGS=--formulae: exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+kind --formulae BREW_UPDATE_RC=1
+if (( RC_SEEN != 0 )) && [[ "$(kind_calls)" == "update" ]] && has "[update] Error 1"; then
+  pass "ARGS=--formulae: no upgrade when brew update fails, and its status"
+else
+  fail "ARGS=--formulae with brew update failing: exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+kind --casks
+if (( RC_SEEN == 0 )) && [[ "$(kind_calls)" == "upgrade --cask --greedy" ]] && ! has "Summary"; then
+  pass "ARGS=--casks: brew upgrade --cask --greedy, and no topgrade"
+else
+  fail "ARGS=--casks: exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+kind --casks BREW_RC=1
+if (( RC_SEEN != 0 )) && has "[update] Error 1"; then
+  pass "ARGS=--casks: a failed cask keeps brew's status"
+else
+  fail "ARGS=--casks with a cask failing: exit $RC_SEEN"; show
+fi
+
+kind --nope
+if (( RC_SEEN != 0 )) && has "unknown argument: --nope" && has "[update] Error 2" && [[ -z "$(kind_calls)" ]]; then
+  pass "ARGS=--nope: refused with exit 2, and brew not called"
+else
+  fail "ARGS=--nope: exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+kind "--formulae --casks"
+if (( RC_SEEN != 0 )) && has "make update takes one ARGS" && has "[update] Error 2" && [[ -z "$(kind_calls)" ]]; then
+  pass "ARGS=\"--formulae --casks\": refused with exit 2, and brew not called"
+else
+  fail "ARGS=\"--formulae --casks\": exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+kind ""
+if (( RC_SEEN == 0 )) && has "Update finished" && [[ -z "$(kind_calls)" ]]; then
+  pass "no ARGS: topgrade, as before, and brew not called by MiMac"
+else
+  fail "no ARGS: exit $RC_SEEN, brew calls: $(kind_calls)"; show
+fi
+
+# The update shell function takes --formulae and --casks too, and gives them
+# to run_update, never to topgrade, which would refuse them. Run in a zsh that
+# reads no startup file.
+if command -v zsh >/dev/null 2>&1; then
+  # fn ARGS... — the update function. Output in $W/out.
+  fn() {
+    rm -f "$W/kind-calls"
+    # shellcheck disable=SC2016  # expanded by the zsh, not here
+    "${KIND_ENV[@]}" MIMAC_ROOT="$REPO_ROOT" \
+      zsh -f -i -c 'source "$1" 2>/dev/null; shift; update "$@"; echo "update returned $?"' zsh "$REPO_ROOT/dotfiles/.aliases" "$@" \
+      < /dev/null > "$W/out" 2>&1
+  }
+  fn --formulae
+  if [[ "$(kind_calls)" == "update;upgrade --formula" ]] && has "update returned 0" && ! has "Summary"; then
+    pass "update --formulae: brew update, then brew upgrade --formula, and no topgrade"
+  else
+    fail "update --formulae: brew calls: $(kind_calls)"; show
+  fi
+  fn --casks
+  if [[ "$(kind_calls)" == "upgrade --cask --greedy" ]] && has "update returned 0" && ! has "Summary"; then
+    pass "update --casks: brew upgrade --cask --greedy, and no topgrade"
+  else
+    fail "update --casks: brew calls: $(kind_calls)"; show
+  fi
+  fn
+  if has "Summary" && has "update returned 0" && [[ -z "$(kind_calls)" ]]; then
+    pass "update with no arguments: topgrade, as the alias was"
+  else
+    fail "update with no arguments: brew calls: $(kind_calls)"; show
+  fi
+  # shellcheck disable=SC2016  # expanded by the zsh, not here
+  "${KIND_ENV[@]}" MIMAC_ROOT="$W/no-mimac" \
+    zsh -f -i -c 'source "$1" 2>/dev/null; update --formulae; echo "update returned $?"' zsh "$REPO_ROOT/dotfiles/.aliases" \
+    < /dev/null > "$W/out" 2>&1
+  if has "update returned 2" && has "needs MiMac's scripts/lib.sh" && ! has "Summary"; then
+    pass "update --formulae without MiMac's lib.sh: refused with exit 2, and nothing run"
+  else
+    fail "update --formulae without MiMac's lib.sh:"; show
+  fi
 fi
 
 if (( fails )); then

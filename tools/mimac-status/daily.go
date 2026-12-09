@@ -14,11 +14,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,10 +38,13 @@ const (
 	fixUpdate     = "make update"
 	fixUpdates    = "make updates"
 	fixBuildTools = "make build-tools"
+	// The Homebrew packages of one kind, with brew alone (run_update).
+	fixUpdateFormulae = "make update ARGS=--formulae"
+	fixUpdateCasks    = "make update ARGS=--casks"
 )
 
 var dailyFixes = []string{fixSyncAdd, fixPush, fixSnapshot, fixPull,
-	fixUpdate, fixUpdates, fixBuildTools}
+	fixUpdate, fixUpdates, fixBuildTools, fixUpdateFormulae, fixUpdateCasks}
 
 // Paths the checks read, variables so the tests can point them at fixtures.
 var (
@@ -184,6 +189,137 @@ func brewBin() string {
 		}
 	}
 	return ""
+}
+
+// brewStaleAfter is how old Homebrew's last check for new versions can be
+// before Upkeep warns. The com.user.brew_update agent checks every morning and
+// at login, so a check two days old means the agent did not run.
+const brewStaleAfter = 48 * time.Hour
+
+// brewFetched is when brew update last checked for new versions: the
+// modification time of FETCH_HEAD in Homebrew's repository. brew update
+// touches it on every check, also when nothing is new (Library/Homebrew/cmd/
+// update.sh), and brew's own auto-update reads it the same way. The repository
+// holds bin/brew: /opt/homebrew/bin/brew is in it, and /usr/local/bin/brew is
+// a link into /usr/local/Homebrew. ok is false when there is no FETCH_HEAD.
+func brewFetched(brew string) (at time.Time, ok bool) {
+	real, err := filepath.EvalSymlinks(brew)
+	if err != nil {
+		return time.Time{}, false
+	}
+	fi, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(real)), ".git", "FETCH_HEAD"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+// brewJSON runs brew with args and returns its stdout. HOMEBREW_NO_AUTO_UPDATE:
+// it reads what the last update fetched, and must not start one.
+func brewJSON(brew string, args ...string) ([]byte, error) {
+	cmd := exec.Command(brew, args...)
+	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1")
+	return cmd.Output()
+}
+
+// brewOutdated is `brew outdated --greedy`: the formulae and the casks that
+// have a newer version, each sorted, apart because each kind has its own fix.
+// --greedy, because make update upgrades the casks that update themselves too
+// (topgrade's greedy_cask, and greedy: true on every cask in the Brewfile),
+// and outdated without it leaves such a cask out. It returns apart too the
+// casks whose apps on disk already have that version (selfUpdated). An app
+// that updates itself does not tell Homebrew, so Homebrew's record keeps the
+// version it installed, and --greedy lists the cask until make update installs
+// the same version again. Its error is the line to show. Ported from mrk.
+func brewOutdated(brew string) (formulae, casks, selfUpdated []string, err error) {
+	out, err := brewJSON(brew, "outdated", "--greedy", "--json=v2")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("brew outdated failed: %v", err)
+	}
+	var doc struct {
+		Formulae []struct {
+			Name string `json:"name"`
+		} `json:"formulae"`
+		Casks []struct {
+			Name           string `json:"name"`
+			CurrentVersion string `json:"current_version"`
+		} `json:"casks"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return nil, nil, nil, fmt.Errorf("brew outdated: cannot read its JSON: %v", err)
+	}
+	for _, f := range doc.Formulae {
+		formulae = append(formulae, f.Name)
+	}
+	var listed []string
+	for _, c := range doc.Casks {
+		listed = append(listed, c.Name)
+	}
+	onDisk := appVersions(brew, listed)
+	for _, c := range doc.Casks {
+		// A cask's version can carry a build after a comma, as
+		// "4.16336.0,61c5bb50…"; the app's own version is the part before it.
+		latest, _, _ := strings.Cut(c.CurrentVersion, ",")
+		vs, read := onDisk[c.Name]
+		if read && latest != "" && !slices.ContainsFunc(vs, func(v string) bool { return v != latest }) {
+			selfUpdated = append(selfUpdated, c.Name)
+		} else {
+			casks = append(casks, c.Name)
+		}
+	}
+	sort.Strings(formulae)
+	sort.Strings(casks)
+	sort.Strings(selfUpdated)
+	return formulae, casks, selfUpdated, nil
+}
+
+// appVersions reads, for each cask, the version of each app it installs:
+// CFBundleShortVersionString in the app's own Info.plist, at the target that
+// brew info gives for the app. A cask is left out when it installs no app, as
+// a pkg or a binary does, or when one of its apps cannot be read, and so is
+// every cask when brew info fails: then nothing shows the app to be newer than
+// Homebrew's record, and the cask stays counted.
+func appVersions(brew string, casks []string) map[string][]string {
+	if len(casks) == 0 {
+		return nil
+	}
+	out, err := brewJSON(brew, append([]string{"info", "--json=v2", "--cask"}, casks...)...)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Casks []struct {
+			Token     string                       `json:"token"`
+			Artifacts []map[string]json.RawMessage `json:"artifacts"`
+		} `json:"casks"`
+	}
+	if json.Unmarshal(out, &doc) != nil {
+		return nil
+	}
+	versions := map[string][]string{}
+next:
+	for _, c := range doc.Casks {
+		var vs []string
+		for _, a := range c.Artifacts {
+			if _, ok := a["app"]; !ok {
+				continue
+			}
+			var target string
+			if json.Unmarshal(a["target"], &target) != nil || target == "" {
+				continue next
+			}
+			p, err := readPlist(filepath.Join(target, "Contents", "Info.plist"))
+			v := pString(pDict(p)["CFBundleShortVersionString"])
+			if err != nil || v == "" {
+				continue next
+			}
+			vs = append(vs, v)
+		}
+		if len(vs) > 0 {
+			versions[c.Token] = vs
+		}
+	}
+	return versions
 }
 
 func readBrewDrift(repoRoot string) brewDrift {
@@ -426,20 +562,56 @@ func checkUpkeep(repoRoot, home, binDir string) group {
 		}
 	}
 
-	// Homebrew. HOMEBREW_NO_AUTO_UPDATE: outdated reads what the last update
-	// fetched, and must not start one.
+	// Homebrew, as of the last brew update: outdated must not start one
+	// (brewJSON). The com.user.brew_update agent runs one every morning, so
+	// the data is a day old at most. Until 2026-12-09 nothing ran one on a
+	// schedule, and this line counted 32 outdated from data 9 days old.
+	// The first line says how old that data is, as the ~/MiMac line does for
+	// its fetch, and a check older than brewStaleAfter warns on a line of its
+	// own. A cask whose app already has the latest version is not counted, and
+	// a detail line names it (brewOutdated).
+	//
+	// Once anything is outdated, the formulae and the casks each have a line
+	// and a fix of their own. A cask upgrade replaces an app in /Applications,
+	// which may be open, and a formula upgrade replaces nothing that is, so
+	// the formulae can be upgraded at any time and the casks when it suits.
 	if brew := brewBin(); brew == "" {
 		lines = append(lines, sl(sevInfo, "Homebrew is not installed"))
 	} else {
-		cmd := exec.Command(brew, "outdated", "--quiet")
-		cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1")
-		if out, err := cmd.Output(); err != nil {
-			lines = append(lines, sl(sevWarn, fmt.Sprintf("brew outdated failed: %v", err)))
-		} else if pkgs := strings.Fields(string(out)); len(pkgs) > 0 {
-			sort.Strings(pkgs)
-			lines = append(lines, slFix(sevWarn, plural(len(pkgs), "Homebrew package outdated", "Homebrew packages outdated")+": "+names(pkgs), fixUpdate))
-		} else {
-			lines = append(lines, sl(sevOK, "Homebrew packages up to date"))
+		fetched := ""
+		var age time.Duration
+		at, known := brewFetched(brew)
+		if known {
+			age = now().Sub(at)
+			fetched = ", fetched " + ago(age)
+		}
+		formulae, casks, selfUpdated, err := brewOutdated(brew)
+		switch {
+		case err != nil:
+			lines = append(lines, sl(sevWarn, err.Error()))
+		case len(formulae) == 0 && len(casks) == 0:
+			lines = append(lines, sl(sevOK, "Homebrew packages up to date"+fetched))
+		default:
+			if len(formulae) > 0 {
+				lines = append(lines, slFix(sevWarn, plural(len(formulae), "Homebrew formula outdated", "Homebrew formulae outdated")+fetched+": "+names(formulae), fixUpdateFormulae))
+			} else {
+				lines = append(lines, sl(sevOK, "Homebrew formulae up to date"+fetched))
+			}
+			if len(casks) > 0 {
+				lines = append(lines, slFix(sevWarn, plural(len(casks), "Homebrew cask outdated", "Homebrew casks outdated")+": "+names(casks), fixUpdateCasks))
+			} else {
+				lines = append(lines, sl(sevOK, "Homebrew casks up to date"))
+			}
+		}
+		// Under the casks line, or under the line that says all are up to date.
+		switch n := len(selfUpdated); {
+		case n == 1:
+			lines = append(lines, sl(sevInfo, "  not counted, as the app updated itself, and make update reinstalls it: "+names(selfUpdated)))
+		case n > 1:
+			lines = append(lines, sl(sevInfo, "  not counted, as the apps updated themselves, and make update reinstalls them: "+names(selfUpdated)))
+		}
+		if known && age >= brewStaleAfter {
+			lines = append(lines, slFix(sevWarn, "Homebrew last checked for new versions "+ago(age)+": the list above can miss an update", fixUpdate))
 		}
 	}
 

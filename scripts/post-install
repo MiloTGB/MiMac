@@ -286,7 +286,7 @@ mkdir -p "$LOCAL_PREFS_DIR"
 
 # Switch MiMac repo remote from HTTPS to SSH if possible, and fetch the app
 # preferences from mimac-prefs, which needs the same key, before importing them.
-if ssh -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
+if grep -q "successfully authenticated" <<< "$(ssh -T git@github.com 2>&1)"; then
   _current_url=$(git -C "$REPO_ROOT" remote get-url origin 2>/dev/null || true)
   if [[ "$_current_url" == https://* ]]; then
     _ssh_url="${_current_url/https:\/\/github.com\//git@github.com:}"
@@ -421,12 +421,12 @@ add_login_item(){
 tell application "System Events" to get the name of every login item
 SCPT
   ); then
-    if echo "$osascript_err" | grep -qF "$app_name"; then
+    if grep -qF -- "$app_name" <<< "$osascript_err"; then
       log "Login item already exists: $app_name"
       return 0
     fi
   else
-    if echo "$osascript_err" | grep -qF "Not authorized"; then
+    if grep -qF "Not authorized" <<< "$osascript_err"; then
       log "Cannot manage login items (Automation permission not granted)"
       log "  → Add $app_name manually: System Settings → General → Login Items"
       return 0
@@ -493,6 +493,13 @@ install_launch_agent(){
 # ~/bin/clear-app-caches, which `make setup` symlinks into place — install the
 # agent after that link exists, or the first run finds nothing to execute.
 install_launch_agent "com.user.clear_app_caches.plist" || failed=$(( failed + 1 ))
+
+# Runs brew update every morning at 06:00, and at login. It fetches only and
+# never upgrades: upgrades stay with make update. mimac-status reads brew
+# outdated without updating, so until this agent its Upkeep line knew only what
+# the last brew command had fetched by chance — on 2026-12-09, data 9 days old.
+# The agent finds brew itself, since launchd gives it no Homebrew PATH.
+install_launch_agent "com.user.brew_update.plist" || failed=$(( failed + 1 ))
 
 ###############################################################################
 # Summary                                                                     #

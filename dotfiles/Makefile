@@ -27,8 +27,8 @@ maintain: ## Weekly upkeep: pull, relink, update packages + macOS, rebuild TUIs,
 doctor: ## Find what is broken or drifting on this Mac (ARGS=--fix to repair the safe items)
 	@$(MAKE) -C $(MIMAC) doctor ARGS="$(ARGS)" --no-print-directory
 
-update: ## Upgrade all packages (topgrade)
-	@$(MAKE) -C $(MIMAC) update --no-print-directory
+update: ## Upgrade all packages (topgrade); ARGS=--formulae or ARGS=--casks for one kind of Homebrew package
+	@$(MAKE) -C $(MIMAC) update ARGS="$(ARGS)" --no-print-directory
 
 updates: ## Install macOS updates for this version — never a major upgrade (ARGS=-n to preview)
 	@$(MAKE) -C $(MIMAC) updates ARGS="$(ARGS)" --no-print-directory

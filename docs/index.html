@@ -2,12 +2,18 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" />
-  <meta name="generator" content="pandoc 3.12" />
+  <meta name="generator" content="pandoc 3.14" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
   <title>MiMac — Daily Driver Manual</title>
   <style>
 
 span.smallcaps{font-variant: small-caps;}
+em, em em em, em em em em em {
+font-style: italic;
+}
+em em, em em em em {
+font-style: normal;
+}
 div.columns{display: flex; gap: 1.5em;}
 div.column{flex: auto;}
 @media screen {
@@ -87,7 +93,27 @@ code span.st { color: #cc9393; }
 code span.va { } 
 code span.vs { color: #cc9393; } 
 code span.wa { color: #7f9f7f; font-weight: bold; } 
-</style>
+@media print {
+html {
+color-scheme: light only;
+}
+html, body, pre, code {
+background-color: transparent;
+}
+body, a, a:visited, blockquote {
+color: black;
+}
+pre, code {
+padding: 0;
+}
+p, h2, h3 {
+orphans: 3;
+widows: 3;
+}
+h2, h3, h4 {
+page-break-after: avoid;
+}
+} </style>
   <style type="text/css">
 :root {
 --ink: #1a1a1a;
@@ -512,7 +538,8 @@ safe items</td>
 <td><code>make update</code></td>
 <td>Any time</td>
 <td>Upgrade every package via topgrade, then say which steps failed and
-that the rest ran</td>
+that the rest ran. <code>ARGS=--formulae</code> or
+<code>ARGS=--casks</code> upgrades one kind of Homebrew package</td>
 </tr>
 <tr>
 <td><code>make updates</code></td>
@@ -687,6 +714,19 @@ reading topgrade’s Summary and saying what the status means:</p>
 topgrade’s colours and its sudo prompt are unchanged) and through
 <code>tee</code> otherwise. The recording is deleted afterwards, and on
 Ctrl-C.</p>
+<p><strong>One kind of Homebrew package.</strong>
+<code>make update ARGS=--formulae</code> runs <code>brew update</code>
+and <code>brew upgrade --formula</code>;
+<code>make update ARGS=--casks</code> runs
+<code>brew upgrade --cask --greedy</code>. They are the commands of
+topgrade’s two Homebrew steps, run by brew alone, without topgrade’s
+sudo prompt or its other steps. A cask upgrade replaces an app in
+<code>/Applications</code>, which may be open, and a formula upgrade
+does not, so the dashboard offers each beside its own line: the formulae
+any time, the casks when it suits. The <code>update</code> shell
+function takes the same two (<code>update --formulae</code>,
+<code>update --casks</code>); with anything else it runs topgrade, as
+before.</p>
 <h2 id="macos-updates-make-updates">macOS Updates
 (<code>make updates</code>)</h2>
 <div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> updates ARGS=-n   <span class="co"># Preview: what would install, what is left alone</span></span>
@@ -1095,14 +1135,22 @@ repo copy.</p>
 <td>Runs <code>~/bin/clear-app-caches</code>, clearing the Discord cache
 directories (Chrome’s cache is left alone)</td>
 </tr>
+<tr>
+<td><code>com.user.brew_update</code></td>
+<td>Daily at 06:00, and at login</td>
+<td>Runs <code>brew update --quiet</code>: it fetches what is new and
+never upgrades, so the dashboard’s Homebrew lines are never more than a
+day old. Upgrades stay with <code>make update</code></td>
+</tr>
 </tbody>
 </table>
 <p><code>make uninstall</code> unloads and deletes these agents, and
 <code>nuke-mimac</code> unloads and trashes them. Both have to: the
-agent invokes a <code>~/bin</code> symlink that each of them removes, so
-leaving the job registered would schedule a daily run against a path
-that no longer exists. <code>nuke-mimac</code> handles them before it
-touches <code>~/bin</code>, and also runs
+cache-clearing agent invokes a <code>~/bin</code> symlink that each of
+them removes, so leaving the job registered would schedule a daily run
+against a path that no longer exists. The brew update agent calls brew
+itself, and goes with the rest of MiMac. <code>nuke-mimac</code> handles
+them before it touches <code>~/bin</code>, and also runs
 <code>~/.mimac/services-rollback.sh</code> if <code>trim-services</code>
 has written one.</p>
 <p>Because <code>clear-app-caches</code> runs unattended here, it
@@ -1170,7 +1218,8 @@ snapshot prefs, doctor</td>
 </tr>
 <tr>
 <td><code>make update</code></td>
-<td>Upgrade all packages (topgrade)</td>
+<td>Upgrade all packages (topgrade); <code>ARGS=--formulae</code> or
+<code>ARGS=--casks</code> for one kind of Homebrew package</td>
 </tr>
 <tr>
 <td><code>make updates</code></td>
@@ -1393,8 +1442,18 @@ so the panel and <code>sync</code> agree.</li>
 <li>The Go tools older than their source
 (<code>make build-tools</code>), by the rule <code>make doctor</code>
 uses</li>
-<li>Homebrew packages outdated (<code>make update</code>), from the last
-<code>brew update</code></li>
+<li>Homebrew formulae and casks outdated, each on its own line with its
+own fix (<code>make update ARGS=--formulae</code>,
+<code>make update ARGS=--casks</code>), from the last
+<code>brew update</code>, whose age the first line gives. The
+<code>com.user.brew_update</code> agent runs one every morning; a check
+two days old warns on a line of its own (<code>make update</code>), so
+an agent that stopped shows. The casks include those that update
+themselves, since <code>make update</code> upgrades them too. A cask
+whose app on disk already has the latest version is not counted, and a
+line under the casks names it: the app updated itself, and Homebrew’s
+record is all that is behind (<code>make update</code> reinstalls
+it).</li>
 <li>macOS updates for the installed version (<code>make updates</code>),
 from macOS’s own record of its last check. Only macOS itself can be a
 major upgrade: Safari and the Command Line Tools carry version numbers
