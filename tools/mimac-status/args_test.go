@@ -21,6 +21,8 @@ func TestParseArgs(t *testing.T) {
 		{"--help", []string{"--help"}, options{help: true}, ""},
 		{"-h", []string{"-h"}, options{help: true}, ""},
 		{"--plain prints the panels", []string{"--plain"}, options{plain: true}, ""},
+		{"--notify posts a notification", []string{"--notify"}, options{notify: true}, ""},
+		{"an extra argument after --notify is refused", []string{"--notify", "extra"}, options{}, "extra"},
 		{"an unknown flag is refused", []string{"--bogus"}, options{}, "--bogus"},
 		{"a bare word is refused", []string{"status"}, options{}, "status"},
 		{"-help is not -h", []string{"-help"}, options{}, "-help"},
@@ -44,9 +46,9 @@ func TestParseArgs(t *testing.T) {
 // had asked for help on stdout.
 func TestRefusalAndHelpAreExclusive(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {}, {"--help"}, {"-h"}, {"--plain"}, {"--bogus"}, {"x"}, {"--help", "extra"},
+		nil, {}, {"--help"}, {"-h"}, {"--plain"}, {"--notify"}, {"--bogus"}, {"x"}, {"--help", "extra"},
 	} {
-		if opts, bad := parseArgs(args); (opts.help || opts.plain) && bad != "" {
+		if opts, bad := parseArgs(args); (opts.help || opts.plain || opts.notify) && bad != "" {
 			t.Errorf("parseArgs(%q) returned both %+v and bad=%q", args, opts, bad)
 		}
 	}

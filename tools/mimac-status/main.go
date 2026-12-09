@@ -774,6 +774,12 @@ func usage(w io.Writer) {
 Usage:
   mimac-status          Open the TUI dashboard
   mimac-status --plain  Print the same panels as text, and exit
+  mimac-status --notify Ask, in a dialog, when a panel holds a problem: an
+                        error, or a warning other than outdated Homebrew
+                        packages. "Open status" opens this dashboard in
+                        Terminal. The same problems are asked about again after
+                        a week at the soonest (~/.mimac/notify-state). The
+                        com.user.status_notify agent runs it daily
   mimac-status --help   Show this help
 
 Panels, daily work first:
@@ -802,7 +808,7 @@ TUI keys:
 
 // options is what the command line asked for.
 type options struct {
-	help, plain bool
+	help, plain, notify bool
 }
 
 // parseArgs decides what to do with the command line. bad is the argument to
@@ -819,6 +825,8 @@ func parseArgs(args []string) (opts options, bad string) {
 		return options{help: true}, ""
 	case "--plain":
 		return options{plain: true}, ""
+	case "--notify":
+		return options{notify: true}, ""
 	default:
 		return options{}, args[0]
 	}
@@ -850,6 +858,13 @@ func main() {
 
 	if opts.plain {
 		renderPlain(os.Stdout, collect(repoRoot, home, binDir))
+		return
+	}
+	if opts.notify {
+		if err := runNotify(os.Stdout, collect(repoRoot, home, binDir), filepath.Join(home, ".mimac", "notify-state"), filepath.Join(binDir, "status")); err != nil {
+			fmt.Fprintf(os.Stderr, "mimac-status --notify: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 

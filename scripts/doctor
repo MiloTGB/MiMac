@@ -403,6 +403,7 @@ for plist in "$REPO_ROOT"/assets/launchagents/*.plist; do
     problem "$label last exited with $code"
     case "$label" in
       com.user.brew_update) hint "brew update  — run it by hand to see the error" ;;
+      com.user.status_notify) hint "tail ~/.mimac/notify.log  — or run: mimac-status --notify" ;;
       *) hint "log show --last 1d --predicate 'process == \"bash\"' | grep -i cache  — or run it by hand" ;;
     esac
   else
