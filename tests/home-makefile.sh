@@ -79,7 +79,7 @@ fi
 if grep -q '^Makefile ' "$W/log"; then fail "make tried to rebuild ~/Makefile through ~/MiMac"; fi
 
 # The real Makefile, under make -n: the recipe it would run, run by none.
-if (cd "$W/home" && make -n --no-print-directory -f "$REPO_ROOT/dotfiles/Makefile" MIMAC="$REPO_ROOT" update) 2>&1 | grep -q 'run_update'; then
+if grep -q 'run_update' <<< "$( (cd "$W/home" && make -n --no-print-directory -f "$REPO_ROOT/dotfiles/Makefile" MIMAC="$REPO_ROOT" update) 2>&1)"; then
   pass "make -n update against the real Makefile: its recipe, printed and not run"
 else
   fail "make -n update against the real Makefile did not reach its recipe"
