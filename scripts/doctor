@@ -401,7 +401,10 @@ for plist in "$REPO_ROOT"/assets/launchagents/*.plist; do
   code="$(awk -F' = ' '/last exit code/{print $2; exit}' <<< "$state")"
   if [[ -n "$code" && "$code" != 0 && "$code" != "(never exited)" ]]; then
     problem "$label last exited with $code"
-    hint "log show --last 1d --predicate 'process == \"bash\"' | grep -i cache  — or run it by hand"
+    case "$label" in
+      com.user.brew_update) hint "brew update  — run it by hand to see the error" ;;
+      *) hint "log show --last 1d --predicate 'process == \"bash\"' | grep -i cache  — or run it by hand" ;;
+    esac
   else
     ok "$label is loaded and last run succeeded"
   fi

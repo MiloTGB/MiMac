@@ -12,7 +12,7 @@ Everything is idempotent — run any command as often as you like.
 |---------|------|--------------|
 | `make maintain` | Weekly | Pull MiMac, relink tools, update packages and macOS, rebuild the TUIs, push app preferences, then `doctor` |
 | `make doctor` | When something feels off | Find what is broken or drifting — see below. `ARGS=--fix` repairs the safe items |
-| `make update` | Any time | Upgrade every package (topgrade: Homebrew, casks, oh-my-zsh, pipx, gh extensions), then say which steps failed and that the rest ran |
+| `make update` | Any time | Upgrade every package (topgrade: Homebrew, casks, oh-my-zsh, pipx, gh extensions), then say which steps failed and that the rest ran. `ARGS=--formulae` or `ARGS=--casks` upgrades one kind of Homebrew package with brew alone |
 | `make updates` | Any time | Install macOS updates for this version. **Never a major upgrade** — `ARGS=-n` to preview |
 | `make sync` | After installing or removing apps | Pick which new Homebrew packages go into the Brewfile; `i` in the picker stops offering one (`~/.mimac/sync-ignore`) |
 | `status` | Daily | The dashboard: what is unrecorded, what has fallen behind, Time Machine, then the installation. `f` runs a fix (`make status` prints it as text) |
@@ -43,7 +43,7 @@ permissions, old-hostname completion caches, `~/bin` links, stale TUI binaries).
 |--------|-------------|
 | `make maintain` | Weekly upkeep: pull, relink, update, macOS updates, rebuild TUIs, snapshot prefs, doctor |
 | `make doctor` | Health check (`ARGS=--fix` to repair the safe items) |
-| `make update` | Update via topgrade (or brew), ending on which steps failed and that the rest ran |
+| `make update` | Update via topgrade (or brew), ending on which steps failed and that the rest ran (`ARGS=--formulae` / `ARGS=--casks` for one kind) |
 | `make updates` | macOS updates for the installed version only (`ARGS=-n` to preview) |
 | `make pull` | Fast-forward MiMac to origin, then rebuild and relink what the pulled commits changed |
 | `make sync` | Snapshot installed Homebrew packages into the Brewfile |
@@ -73,7 +73,7 @@ git clone https://github.com/MiloTGB/MiMac.git ~/MiMac
 cd ~/MiMac
 make install        # Phase 1: Xcode CLI tools, dotfiles, ~/bin, macOS defaults, login shell
 make brew           # Phase 2: Homebrew, then pick formulae & casks from the Brewfile
-make post-install   # Phase 3: app preferences (from mimac-prefs, once GitHub has this Mac's SSH key), browser policies, login items, LaunchAgents
+make post-install   # Phase 3: app preferences (from mimac-prefs, once GitHub has this Mac's SSH key), browser policies, login items, LaunchAgents (cache clearing at 03:00, brew update at 06:00)
 make dock
 make doctor         # confirm everything landed
 ```

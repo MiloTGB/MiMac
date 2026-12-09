@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +94,15 @@ func line(g group, substr string) (statusLine, bool) {
 		}
 	}
 	return statusLine{}, false
+}
+
+func lineIndex(g group, substr string) int {
+	for i, l := range g.lines {
+		if strings.Contains(l.text, substr) {
+			return i
+		}
+	}
+	return -1
 }
 
 // ── Unrecorded ──────────────────────────────────────────────────────────────
@@ -232,16 +243,115 @@ func TestUnrecordedPrefsRepo(t *testing.T) {
 // ── Upkeep ──────────────────────────────────────────────────────────────────
 
 // upkeepFixtures points the macOS update check at fixtures, and stubs brew.
-func upkeepFixtures(t *testing.T, outdated string) {
+// The stub's outdated refuses to run without --greedy, as without
+// HOMEBREW_NO_AUTO_UPDATE: without it, brew leaves out every cask that
+// updates itself, which make update upgrades all the same. It prints
+// outdated.json, which lists the formulae that outdated names, separated by
+// \n, and no cask; brewCask adds one. The stub's info prints info.json.
+//
+// The stub is bin/brew in a directory laid out as Homebrew's repository, which
+// it returns, so a test can give it a .git/FETCH_HEAD. It has none to begin
+// with, so the Homebrew lines name no fetch.
+func upkeepFixtures(t *testing.T, outdated string) (homebrew string) {
 	t.Helper()
-	withStubBrew(t, "#!/bin/sh\n[ \"$1\" = outdated ] || exit 9\n"+
-		"[ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ] || { echo 'would auto-update' >&2; exit 3; }\n"+
-		"printf '"+outdated+"'\n")
+	homebrew = t.TempDir()
+	bin := filepath.Join(homebrew, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\n" +
+		"[ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ] || { echo 'would auto-update' >&2; exit 3; }\n" +
+		"case \"$1\" in\n" +
+		"outdated)\n" +
+		"  case \" $* \" in *' --greedy '*) ;; *) echo 'would leave out auto-updating casks' >&2; exit 4 ;; esac\n" +
+		"  case \" $* \" in *' --json=v2 '*) ;; *) echo 'would print names, not JSON' >&2; exit 5 ;; esac\n" +
+		"  cat '" + filepath.Join(homebrew, "outdated.json") + "' ;;\n" +
+		"info) cat '" + filepath.Join(homebrew, "info.json") + "' ;;\n" +
+		"*) exit 9 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "brew"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := brewOutdatedDoc{Formulae: []map[string]string{}, Casks: []map[string]string{}}
+	for _, name := range strings.Split(outdated, `\n`) {
+		if name != "" {
+			doc.Formulae = append(doc.Formulae, map[string]string{"name": name})
+		}
+	}
+	writeJSON(t, filepath.Join(homebrew, "outdated.json"), doc)
+	writeJSON(t, filepath.Join(homebrew, "info.json"), brewInfoDoc{Casks: []brewInfoCask{}})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	noOtherBrew(t)
 	dir := t.TempDir()
 	oldV, oldS := sysVersionPlist, suPlist
 	sysVersionPlist, suPlist = filepath.Join(dir, "SystemVersion.plist"), filepath.Join(dir, "su.plist")
 	t.Cleanup(func() { sysVersionPlist, suPlist = oldV, oldS })
 	write(t, sysVersionPlist, plistXML(`<dict><key>ProductVersion</key><string>26.0.1</string></dict>`))
+	return homebrew
+}
+
+// The documents the stub brew prints, in the shape of brew's --json=v2.
+type brewOutdatedDoc struct {
+	Formulae []map[string]string `json:"formulae"`
+	Casks    []map[string]string `json:"casks"`
+}
+type brewInfoDoc struct {
+	Casks []brewInfoCask `json:"casks"`
+}
+type brewInfoCask struct {
+	Token     string           `json:"token"`
+	Artifacts []map[string]any `json:"artifacts"`
+}
+
+func writeJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(b))
+}
+
+func readJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// brewCask makes the stub brew list a cask as outdated, with latest as its
+// newest version. Each of apps is the version of one app the cask installs,
+// in an Info.plist under homebrew/Applications, at the target that the stub's
+// info gives; "" is an app with no Info.plist there. With no apps the cask
+// installs a pkg, as zoom does.
+func brewCask(t *testing.T, homebrew, token, latest string, apps ...string) {
+	t.Helper()
+	var out brewOutdatedDoc
+	readJSON(t, filepath.Join(homebrew, "outdated.json"), &out)
+	out.Casks = append(out.Casks, map[string]string{"name": token, "current_version": latest})
+	writeJSON(t, filepath.Join(homebrew, "outdated.json"), out)
+
+	cask := brewInfoCask{Token: token, Artifacts: []map[string]any{{"uninstall": []any{map[string]any{"quit": "com.example." + token}}}}}
+	if len(apps) == 0 {
+		cask.Artifacts = append(cask.Artifacts, map[string]any{"pkg": []string{token + ".pkg"}})
+	}
+	for i, version := range apps {
+		app := fmt.Sprintf("%s %d.app", token, i)
+		target := filepath.Join(homebrew, "Applications", app)
+		cask.Artifacts = append(cask.Artifacts, map[string]any{"app": []string{app}, "target": target})
+		if version != "" {
+			write(t, filepath.Join(target, "Contents", "Info.plist"), plistXML(
+				`<dict><key>CFBundleShortVersionString</key><string>`+version+`</string></dict>`))
+		}
+	}
+	var info brewInfoDoc
+	readJSON(t, filepath.Join(homebrew, "info.json"), &info)
+	info.Casks = append(info.Casks, cask)
+	writeJSON(t, filepath.Join(homebrew, "info.json"), info)
 }
 
 func plistXML(body string) string {
@@ -336,16 +446,187 @@ func TestUpkeepToolFreshness(t *testing.T) {
 	}
 }
 
+// The formulae and the casks each have a line and a fix of their own, the
+// formulae first, so that they can be upgraded without the casks, which
+// replace apps that may be open. With one kind outdated, the other's line says
+// it is up to date.
 func TestUpkeepHomebrewOutdated(t *testing.T) {
-	upkeepFixtures(t, `wget\njq\n`)
+	// zoom is a cask that updates itself: brew outdated lists it only with --greedy.
+	homebrew := upkeepFixtures(t, `wget\njq\n`)
+	brewCask(t, homebrew, "zoom", "7.2.5.90525")
+	brewCask(t, homebrew, "brave-browser", "1.98.63.0")
 	repo := mimacRepo(t)
 	g := checkUpkeep(repo, t.TempDir(), t.TempDir())
-	if l, ok := line(g, "2 Homebrew packages outdated: jq, wget"); !ok || l.fix != fixUpdate {
-		t.Errorf("outdated packages should warn with %q, sorted — and the stub refuses to run without HOMEBREW_NO_AUTO_UPDATE:\n%s", fixUpdate, texts(g))
+	f := lineIndex(g, "2 Homebrew formulae outdated: jq, wget")
+	c := lineIndex(g, "2 Homebrew casks outdated: brave-browser, zoom")
+	if f < 0 || c != f+1 || g.lines[f].fix != fixUpdateFormulae || g.lines[c].fix != fixUpdateCasks ||
+		g.lines[f].sev != sevWarn || g.lines[c].sev != sevWarn {
+		t.Errorf("formulae then casks should each warn, with %q and %q — and the stub refuses to run without HOMEBREW_NO_AUTO_UPDATE, --greedy or --json=v2:\n%s", fixUpdateFormulae, fixUpdateCasks, texts(g))
 	}
+	if strings.Contains(texts(g), "Homebrew package") {
+		t.Errorf("no line should count the two kinds together:\n%s", texts(g))
+	}
+
+	upkeepFixtures(t, `wget\n`)
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	f = lineIndex(g, "1 Homebrew formula outdated: wget")
+	if f < 0 || g.lines[f].fix != fixUpdateFormulae || f+1 >= len(g.lines) ||
+		g.lines[f+1].text != "Homebrew casks up to date" || g.lines[f+1].sev != sevOK {
+		t.Errorf("with formulae alone outdated, the next line should say the casks are up to date:\n%s", texts(g))
+	}
+
+	brewCask(t, upkeepFixtures(t, ""), "zoom", "7.2.5.90525")
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	c = lineIndex(g, "1 Homebrew cask outdated: zoom")
+	if c < 1 || g.lines[c].fix != fixUpdateCasks ||
+		g.lines[c-1].text != "Homebrew formulae up to date" || g.lines[c-1].sev != sevOK {
+		t.Errorf("with casks alone outdated, the line before should say the formulae are up to date:\n%s", texts(g))
+	}
+
+	write(t, filepath.Join(upkeepFixtures(t, ""), "outdated.json"), "Error: not JSON")
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if l, ok := line(g, "brew outdated: cannot read its JSON"); !ok || l.sev != sevWarn {
+		t.Errorf("output that is not JSON should warn, not read as up to date:\n%s", texts(g))
+	}
+
 	upkeepFixtures(t, "")
-	if l, ok := line(checkUpkeep(repo, t.TempDir(), t.TempDir()), "Homebrew packages up to date"); !ok || l.sev != sevOK {
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if l, ok := line(g, "Homebrew packages up to date"); !ok || l.sev != sevOK {
 		t.Errorf("nothing outdated should be OK")
+	}
+	if strings.Contains(texts(g), "fetched") || strings.Contains(texts(g), "last checked") {
+		t.Errorf("with no FETCH_HEAD the Homebrew lines should name no fetch:\n%s", texts(g))
+	}
+}
+
+// A cask whose apps on disk all have its latest version updated itself, and
+// only Homebrew's record is behind: it is not counted, and a detail line under
+// the casks line names it, or under the line that says all are up to date.
+// Anything that leaves the app's version unknown or different keeps the cask
+// counted.
+func TestUpkeepHomebrewSelfUpdated(t *testing.T) {
+	repo := mimacRepo(t)
+	homebrew := upkeepFixtures(t, `jq\n`)
+	brewCask(t, homebrew, "claude", "4.16336.0,61c5bb50", "4.16336.0") // updated itself
+	brewCask(t, homebrew, "brave-browser", "1.98.63.0", "156.1.98.62") // its own version scheme
+	brewCask(t, homebrew, "firefox", "159.0.1", "159.0")               // behind
+	brewCask(t, homebrew, "zoom", "7.2.5.90525")                       // a pkg, with no app to read
+	brewCask(t, homebrew, "suite", "2.0", "2.0", "1.9")                // one app of two behind
+	brewCask(t, homebrew, "ghost", "3.0", "")                          // no Info.plist at the target
+	g := checkUpkeep(repo, t.TempDir(), t.TempDir())
+	head := lineIndex(g, "5 Homebrew casks outdated: brave-browser, firefox, ghost, suite, zoom")
+	if head < 0 || g.lines[head].sev != sevWarn {
+		t.Fatalf("every cask but claude should be counted:\n%s", texts(g))
+	}
+	const one = "  not counted, as the app updated itself, and make update reinstalls it: claude"
+	if head+1 >= len(g.lines) || g.lines[head+1].text != one || g.lines[head+1].sev != sevInfo {
+		t.Errorf("the detail line should come right under the casks line, as info:\n%s", texts(g))
+	}
+
+	// With formulae alone outdated, the detail goes under the casks line that
+	// says they are up to date, not under the formulae line.
+	homebrew = upkeepFixtures(t, `jq\n`)
+	brewCask(t, homebrew, "claude", "4.16336.0,61c5bb50", "4.16336.0")
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	head = lineIndex(g, "Homebrew casks up to date")
+	if head < 1 || !strings.HasPrefix(g.lines[head-1].text, "1 Homebrew formula outdated") ||
+		head+1 >= len(g.lines) || g.lines[head+1].text != one {
+		t.Errorf("the detail line should come under the casks line:\n%s", texts(g))
+	}
+
+	homebrew = upkeepFixtures(t, "")
+	brewCask(t, homebrew, "raycast", "2.11.1.0", "2.11.1.0")
+	brewCask(t, homebrew, "claude", "4.16336.0,61c5bb50", "4.16336.0")
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	head = lineIndex(g, "Homebrew packages up to date")
+	if head < 0 || g.lines[head].sev != sevOK {
+		t.Fatalf("with every listed app current, Homebrew should be up to date:\n%s", texts(g))
+	}
+	const two = "  not counted, as the apps updated themselves, and make update reinstalls them: claude, raycast"
+	if head+1 >= len(g.lines) || g.lines[head+1].text != two {
+		t.Errorf("the detail line should name both, sorted:\n%s", texts(g))
+	}
+
+	// When brew info fails, nothing shows an app to be current.
+	homebrew = upkeepFixtures(t, "")
+	brewCask(t, homebrew, "claude", "4.16336.0,61c5bb50", "4.16336.0")
+	write(t, filepath.Join(homebrew, "info.json"), "Error: not JSON")
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if _, ok := line(g, "1 Homebrew cask outdated: claude"); !ok || strings.Contains(texts(g), "not counted") {
+		t.Errorf("without brew info the cask should stay counted:\n%s", texts(g))
+	}
+}
+
+// The Homebrew lines say when brew update last checked, from FETCH_HEAD in
+// Homebrew's repository, and a check two days old warns on a line of its own.
+func TestUpkeepHomebrewFetched(t *testing.T) {
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	oldNow := now
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+	repo := mimacRepo(t)
+	fetched := func(homebrew string, age time.Duration) {
+		t.Helper()
+		p := filepath.Join(homebrew, ".git", "FETCH_HEAD")
+		write(t, p, "")
+		if err := os.Chtimes(p, fixed.Add(-age), fixed.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stale = "Homebrew last checked for new versions"
+
+	fetched(upkeepFixtures(t, ""), 3*time.Hour)
+	g := checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if l, ok := line(g, "Homebrew packages up to date, fetched 3 hours ago"); !ok || l.sev != sevOK {
+		t.Errorf("a fresh check should show its age on the OK line:\n%s", texts(g))
+	}
+	if _, ok := line(g, stale); ok {
+		t.Errorf("a check 3 hours old should not warn:\n%s", texts(g))
+	}
+
+	homebrew := upkeepFixtures(t, `wget\n`)
+	brewCask(t, homebrew, "zoom", "7.2.5.90525")
+	fetched(homebrew, 47*time.Hour)
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if l, ok := line(g, "1 Homebrew formula outdated, fetched 47 hours ago: wget"); !ok || l.fix != fixUpdateFormulae {
+		t.Errorf("the age should come before the names:\n%s", texts(g))
+	}
+	if l, ok := line(g, "1 Homebrew cask outdated: zoom"); !ok || l.fix != fixUpdateCasks {
+		t.Errorf("the age should be on the first Homebrew line alone:\n%s", texts(g))
+	}
+	if _, ok := line(g, stale); ok {
+		t.Errorf("a check 47 hours old should not warn:\n%s", texts(g))
+	}
+
+	homebrew = upkeepFixtures(t, "")
+	brewCask(t, homebrew, "zoom", "7.2.5.90525")
+	fetched(homebrew, 47*time.Hour)
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if _, ok := line(g, "Homebrew formulae up to date, fetched 47 hours ago"); !ok {
+		t.Errorf("with casks alone outdated, the age should be on the formulae line, which comes first:\n%s", texts(g))
+	}
+
+	fetched(upkeepFixtures(t, ""), 48*time.Hour)
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if l, ok := line(g, stale+" 2 days ago: the list above can miss an update"); !ok || l.sev != sevWarn || l.fix != fixUpdate {
+		t.Errorf("a check 2 days old should warn with %q:\n%s", fixUpdate, texts(g))
+	}
+
+	// /usr/local/bin/brew is a link into /usr/local/Homebrew: the repository
+	// is the link's target's, not the link's.
+	homebrew = upkeepFixtures(t, "")
+	fetched(homebrew, time.Hour)
+	links := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(links, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(homebrew, "bin", "brew"), filepath.Join(links, "brew")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", links+string(os.PathListSeparator)+os.Getenv("PATH"))
+	g = checkUpkeep(repo, t.TempDir(), t.TempDir())
+	if _, ok := line(g, "Homebrew packages up to date, fetched 1 hour ago"); !ok {
+		t.Errorf("a brew linked into the repository should find its FETCH_HEAD:\n%s", texts(g))
 	}
 }
 

@@ -110,9 +110,11 @@ nuke-execute: ## DESTRUCTIVE: Execute complete MiMac removal (requires confirmat
 # run_topgrade (lib.sh) ends the run by saying what topgrade's exit status
 # means: when a step failed, that every step ran, and which ones failed. A run
 # with one failed cask otherwise ended on "make: *** [update] Error 1" and
-# nothing else, which reads as though it had stopped there.
-update: ## Upgrade all packages (topgrade or brew), and say which steps failed
-	@. "$(SCRIPTS)/lib.sh" && if command -v topgrade >/dev/null 2>&1; then run_topgrade; else brew update && brew upgrade; fi
+# nothing else, which reads as though it had stopped there. ARGS=--formulae
+# and ARGS=--casks upgrade one kind of Homebrew package, without topgrade
+# (run_update, also in lib.sh): mimac-status offers each beside its own line.
+update: ## Upgrade all packages (topgrade or brew), and say which steps failed (ARGS=--formulae or ARGS=--casks for one kind)
+	@. "$(SCRIPTS)/lib.sh" && run_update $(ARGS)
 
 updates: ## Install macOS updates for this version — never a major upgrade (ARGS=-n to preview)
 	@"$(BIN_DIR)/macos-updates" $(ARGS)
